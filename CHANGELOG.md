@@ -1,3 +1,7 @@
+# 1.4.3, 2026-12-28:
+- Bug fix: Fixed security vulnerability related to possibility to transform other clients carts to orders.
+- Bug fix: Reject empty keys when checking return and IPN signatures.
+
 # 1.4.2, 2026-09-08:
 - Bug fix: Fix PHP warning undefined array index on some refund cases.
 - Bug fix: Fix PHP possible error on undefined or null variable.
