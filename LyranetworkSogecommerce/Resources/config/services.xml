@@ -82,6 +82,7 @@
             <argument type="service" id="sylius.context.currency" />
             <argument type="service" id="sylius.context.locale" />
             <argument key="$stateMachineFactory" type="service" id="sm.factory" />
+            <argument key="$requestStack" type="service" id="request_stack" />
             <tag name="twig.extension" />
         </service>
 

@@ -38,6 +38,8 @@ use Sylius\Component\Order\OrderTransitions;
 use Sylius\Component\Payment\PaymentTransitions;
 use Sylius\Calendar\Provider\DateTimeProviderInterface;
 use Sylius\Component\Core\OrderCheckoutStates;
+use Sylius\Component\Core\OrderPaymentStates;
+use Sylius\Component\Core\Model\OrderInterface;
 use Sylius\Component\Locale\Context\LocaleContextInterface;
 use Symfony\Component\Routing\Generator\UrlGenerator;
 use Symfony\Component\Routing\RouterInterface;
@@ -60,6 +62,7 @@ use Lyranetwork\Sogecommerce\Service\ConfigService;
 use Lyranetwork\Sogecommerce\Service\OrderService;
 use Lyranetwork\Sogecommerce\Repository\PaymentMethodRepositoryInterface;
 use Lyranetwork\Sogecommerce\Payum\SyliusPaymentGatewayFactory;
+use Lyranetwork\Sogecommerce\Twig\Extensions\SmartformProvider;
 
 final class OrderController extends BaseOrderController
 {
@@ -444,18 +447,17 @@ final class OrderController extends BaseOrderController
             return $this->json(['errorMessage' => 'Invalid request received.', 'errorCode' => '500'], 500);
         }
 
-        $msg = '';
         $order = null;
-        if ($tokenValue && ! $order = $this->orderService->getByTokenValue($tokenValue)) {
-            $msg = "Order not found in database for token value {$tokenValue} and instance [{$instanceCode}].";
+        if ($tokenValue) {
+            $order = $this->orderService->getByTokenValue((string) $tokenValue);
+        } elseif ($this->isOrderAllowedInSession($request, (string) $orderIdDB)) {
+            $order = $this->orderService->get((string) $orderIdDB);
         }
 
-        if (! $order && $orderIdDB && ! $order = $this->orderService->get($orderIdDB)) {
-            $msg = "Order not found in database for orderId {$orderIdDB} and instance [{$instanceCode}].";
-        }
+        if (! $order || ! $this->isOrderPayable($order)) {
+            $this->logger->warning("Form token refused: order not found, not allowed for current session or not payable, for instance [{$instanceCode}].");
 
-        if (! $order) {
-            return $this->json(['errorMessage' => $msg, 'errorCode' => '500'], 500);
+            return $this->json(['errorMessage' => 'Order not found.', 'errorCode' => '404'], 404);
         }
 
         $orderCheckoutStateMachine = $this->stateMachineFactory->get($order, OrderCheckoutTransitions::GRAPH);
@@ -505,6 +507,26 @@ final class OrderController extends BaseOrderController
         ];
 
         return $this->json($informations);
+    }
+
+    /**
+     * Only accept order IDs whose payment form has been displayed to the current visitor.
+     */
+    private function isOrderAllowedInSession(Request $request, string $orderId): bool
+    {
+        if ($orderId === '' || ! $request->hasSession()) {
+            return false;
+        }
+
+        $allowedOrderIds = $request->getSession()->get(SmartformProvider::SESSION_ORDER_IDS_KEY, []);
+
+        return is_array($allowedOrderIds) && in_array($orderId, $allowedOrderIds, true);
+    }
+
+    private function isOrderPayable(OrderInterface $order): bool
+    {
+        return in_array($order->getState(), [OrderInterface::STATE_CART, OrderInterface::STATE_NEW], true)
+            && in_array($order->getPaymentState(), [OrderPaymentStates::STATE_CART, OrderPaymentStates::STATE_AWAITING_PAYMENT], true);
     }
 
     private function getNewStatus($sogecommerceResponse, $oldStatus, $amount, $initialAmount): array

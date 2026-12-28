@@ -311,13 +311,25 @@ class RestData
             return false;
         }
 
+        // Never accept an empty key, otherwise a forged hash computed with an empty key would be accepted.
+        if (! is_string($key) || $key === '') {
+            $this->logger->error('Empty key used to check response signature.');
+
+            return false;
+        }
+
+        $receivedHash = $data->get('kr-hash');
+        if (! is_string($receivedHash) || $receivedHash === '') {
+            return false;
+        }
+
         // On some servers / can be escaped.
         $krAnswer = str_replace('\/', '/', $data->get('kr-answer') ?: '');
 
         $hash = hash_hmac('sha256', $krAnswer, $key);
 
         // Return true if calculated hash and sent hash are the same.
-        return ($hash === $data->get('kr-hash'));
+        return hash_equals($hash, $receivedHash);
     }
 
     private function getRestApiFormTokenData($order, $instanceCode)
