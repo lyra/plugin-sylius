@@ -17,7 +17,7 @@ use Lyranetwork\Monetico\Sdk\Rest\Api as MoneticoRest;
  */
 class Api {
     /**
-     * refundProcessor Object
+     * refundProcessor Object.
      *
      * @var refundProcessor
      */
@@ -45,11 +45,18 @@ class Api {
     private $siteId;
 
     /**
-     * CMS name
+     * CMS name.
      *
      * @var string
      */
     private $cmsName;
+
+    /**
+     * Merchant Back Office name.
+     *
+     * @var string
+     */
+    private $backOfficeName;
 
     /**
      * Constructor for refund API class.
@@ -59,14 +66,16 @@ class Api {
      * @param string $restServerUrl
      * @param string $siteId
      * @param string $cmsName
+     * @param string $backOfficeName
      */
-    public function __construct($refundProcessor, $privateKey, $restServerUrl, $siteId, $cmsName)
+    public function __construct($refundProcessor, $privateKey, $restServerUrl, $siteId, $cmsName, $backOfficeName = 'Monetico Retail')
     {
         $this->refundProcessor = $refundProcessor;
         $this->privateKey = $privateKey;
         $this->restServerUrl = $restServerUrl;
         $this->siteId = $siteId;
         $this->cmsName = $cmsName;
+        $this->backOfficeName = $backOfficeName;
     }
 
     /**
@@ -75,7 +84,7 @@ class Api {
      * @param \Lyranetwork\Monetico\Sdk\Refund\OrderInfo $orderInfo
      * @param float $amount
      */
-    public function refund($orderInfo, $amount)
+    public function refund($orderInfo, $amount, $whiteLabel = '')
     {
         // Client has not configured private key in module backend, let CMS do offline refund.
         if (! $this->privateKey) {
@@ -85,13 +94,23 @@ class Api {
         }
 
         // Get currency.
-        $currency = MoneticoApi::findCurrencyByAlphaCode($orderInfo->getOrderCurrencyIsoCode());
-        $amount = round($amount, $currency->getDecimals());
-        $amountInCents = $currency->convertAmountToInteger($amount);
-
-        $this->refundProcessor->log("Start refund of {$amount} {$orderInfo->getOrderCurrencySign()} for order #{$orderInfo->getOrderId()} on payment gateway.", 'INFO');
+        $currency = MoneticoApi::findCurrencyByAlphaCode($orderInfo->getOrderCurrencyIsoCode(), $whiteLabel);
 
         try {
+            $amountInCents = $currency->convertAmountToInteger($amount);
+            if ($amountInCents === false) {
+                throw new \Exception($this->refundProcessor->translate('Invalid refund amount.'));
+            }
+
+            if (is_string($amount)) {
+                $amount = str_replace(',', '.', trim($amount));
+            }
+
+            $amount = round($amount, $currency->getDecimals());
+            $amountInCents = $currency->convertAmountToInteger($amount);
+
+            $this->refundProcessor->log("Start refund of {$amount} {$orderInfo->getOrderCurrencySign()} for order #{$orderInfo->getOrderId()} on payment gateway.", 'INFO');
+
             // Get payment details of all transactions, including ones in unpaid status to manage refund of split payment.
             $getPaymentDetails = $this->getPaymentDetails($orderInfo);
 
@@ -116,7 +135,7 @@ class Api {
 
                 if ($split) {
                     if (! $transactionRefundedAmount || $transactionRefundedAmount == 0) {
-                        $msg = sprintf($this->refundProcessor->translate('Refund of split payment is not supported. Please, consider making necessary changes in %1$s Back Office.'), 'Monetico Retail');
+                        $msg = sprintf($this->refundProcessor->translate('Refund of split payment is not supported. Please, consider making necessary changes in %1$s Back Office.'), $this->backOfficeName);
                         throw new \Exception($msg);
                     }
 
@@ -203,7 +222,7 @@ class Api {
                 case 'PSP_100':
                     // Merchant don't have offer allowing REST WS.
                     // Allow offline refund and display warning message.
-                    $this->refundProcessor->doOnError($errorCode, sprintf($this->refundProcessor->translate('Payment is refunded/canceled only in %1$s. Please, consider making necessary changes in %2$s Back Office.'), $this->cmsName, 'Monetico Retail'));
+                    $this->refundProcessor->doOnError($errorCode, sprintf($this->refundProcessor->translate('Payment is refunded/canceled only in %1$s. Please, consider making necessary changes in %2$s Back Office.'), $this->cmsName, $this->backOfficeName));
                     return true;
 
                 case 'PSP_083':

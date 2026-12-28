@@ -28,8 +28,14 @@ use Sylius\Component\Locale\Context\LocaleContextInterface;
 
 use Psr\Log\LoggerInterface;
 
+use Symfony\Component\HttpFoundation\RequestStack;
+
 class SmartformProvider extends AbstractExtension
 {
+    public const SESSION_ORDER_IDS_KEY = 'monetico_smartform_order_ids';
+
+    private const SESSION_ORDER_IDS_MAX = 10;
+
     /**
      * @var LoggerInterface
      */
@@ -60,13 +66,19 @@ class SmartformProvider extends AbstractExtension
      */
     private  $localeContext;
 
+    /**
+     * @var RequestStack|null
+     */
+    private $requestStack;
+
     public function __construct(
         LoggerInterface $logger,
         ConfigService $configService,
         RestData $restData,
         OrderService $orderService,
         FactoryInterface $stateMachineFactory,
-        LocaleContextInterface $localeContext
+        LocaleContextInterface $localeContext,
+        ?RequestStack $requestStack = null
     )
     {
         $this->logger = $logger;
@@ -75,6 +87,7 @@ class SmartformProvider extends AbstractExtension
         $this->orderService = $orderService;
         $this->stateMachineFactory = $stateMachineFactory;
         $this->localeContext = $localeContext;
+        $this->requestStack = $requestStack;
     }
 
     public function getFunctions(): array
@@ -96,11 +109,36 @@ class SmartformProvider extends AbstractExtension
 
         $order = $this->orderService->get(strval($order->getId()));
 
+        $this->allowOrderInSession($order->getId());
+
         $token = $this->restData->getToken($order, $instanceCode);
 
         return [
             'formToken' => $token
         ];
+    }
+
+    /**
+     * Remember orders legitimately displayed to the current visitor, so that the form token
+     * refresh endpoint only accepts these orders.
+     */
+    private function allowOrderInSession($orderId): void
+    {
+        $request = $this->requestStack ? $this->requestStack->getCurrentRequest() : null;
+        if (! $orderId || ! $request || ! $request->hasSession()) {
+            return;
+        }
+
+        $session = $request->getSession();
+        $orderIds = $session->get(self::SESSION_ORDER_IDS_KEY, []);
+        if (! is_array($orderIds)) {
+            $orderIds = [];
+        }
+
+        $orderIds = array_values(array_diff($orderIds, [(string) $orderId]));
+        $orderIds[] = (string) $orderId;
+
+        $session->set(self::SESSION_ORDER_IDS_KEY, array_slice($orderIds, -self::SESSION_ORDER_IDS_MAX));
     }
 
     public function getSmartformConfig($instanceCode): array
