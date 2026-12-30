@@ -107,7 +107,19 @@ final class RestHelper
         $activeModel = $this->getActiveModel($instanceCode);
         $ctxMode = $this->getContextMode($instanceCode);
 
-        return $activeModel['shopConfig']['keys'][$ctxMode][$type . 'Key'] ?? '';
+        $key = $activeModel['shopConfig']['keys'][$ctxMode][$type . 'Key'] ?? null;
+        if (! is_string($key) || trim($key) === '') {
+            // Fallback to legacy (previous versions) configuration fields.
+            $legacyType = $type === 'sha' ? 'hmac' : $type;
+            $legacyMode = $ctxMode === 'production' ? 'prod' : 'test';
+            $key = $this->configService->get(GatewayConfiguration::$REST_FIELDS . $legacyType . '_' . $legacyMode . '_key', $instanceCode);
+        }
+
+        if (! is_string($key) || trim($key) === '') {
+            throw new \RuntimeException("No {$type} REST key configured for payment method {$instanceCode}.");
+        }
+
+        return $key;
     }
 
     /**
@@ -230,6 +242,10 @@ final class RestHelper
      */
     public function checkResponseHash(object $data, string $key): bool
     {
+        if ( ! is_string($data->get('kr-answer')) || ! is_string($data->get('kr-hash'))) {
+            return false;
+        }
+
         $supportedSignAlgos = ['sha256_hmac'];
         $algorithm = $data->get('kr-hash-algorithm');
 
