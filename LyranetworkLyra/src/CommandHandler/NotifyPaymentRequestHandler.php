@@ -13,11 +13,13 @@ declare(strict_types=1);
 namespace Lyranetwork\Lyra\CommandHandler;
 
 use Lyranetwork\Lyra\Command\NotifyPaymentRequest;
+use Lyranetwork\Lyra\Processor\InvalidTransactionException;
 use Lyranetwork\Lyra\Processor\PaymentResultProcessor;
 
 use Sylius\Abstraction\StateMachine\StateMachineInterface;
 use Sylius\Bundle\PaymentBundle\Provider\PaymentRequestProviderInterface;
 use Sylius\Component\Payment\PaymentRequestTransitions;
+use Symfony\Component\HttpFoundation\Response;
 use Symfony\Component\Messenger\Attribute\AsMessageHandler;
 
 use Psr\Log\LoggerInterface;
@@ -73,9 +75,24 @@ final class NotifyPaymentRequestHandler
             PaymentRequestTransitions::TRANSITION_PROCESS,
         );
 
-        $this->paymentResultProcessor->process($payment);
+        try {
+            $this->paymentResultProcessor->process($payment);
+        } catch (InvalidTransactionException $exception) {
+            $this->logger->error('IPN processing failed: ' . $exception->getMessage(), [
+                'order' => $orderId,
+                'exception' => $exception,
+            ]);
 
-        $this->logger->info("IPN URL process end for order #$orderId.");
+            $details = $payment->getDetails();
+            $details['responseCode'] = Response::HTTP_SERVICE_UNAVAILABLE;
+            $details['responseMessage'] = 'KO-IPN processing failed: ' . $exception->getMessage() . "\n";
+            $payment->setDetails($details);
+
+            return;
+        }
+
+        $orderPaymentState = $order ? $order->getPaymentState() : 'unknown';
+        $this->logger->info("IPN URL process end for order #$orderId. Payment state is {$payment->getState()}. Order payment state is $orderPaymentState.");
 
         $this->stateMachine->apply(
             $paymentRequest,

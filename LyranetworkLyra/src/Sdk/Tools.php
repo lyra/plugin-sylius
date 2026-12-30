@@ -25,6 +25,11 @@ final class Tools
      */
     public const FACTORY_NAME = "lyra_sylius_payment";
 
+    /**
+     * The WERO payment mean brand code.
+     */
+    public const WERO_BRAND = 'WERO';
+
     /** @var string The gateway code identifier */
     private static string $GATEWAY_CODE = 'Lyra';
 
@@ -44,7 +49,7 @@ final class Tools
     private static string $SUPPORT_EMAIL = 'https://support.lyra.com/hc/fr/requests/new';
 
     /** @var string The current plugin version */
-    private static string $PLUGIN_VERSION = '3.1.0';
+    private static string $PLUGIN_VERSION = '3.2.0';
 
     /** @var string The REST API base URL */
     private static string $REST_URL = 'https://api.lyra.com/api-payment/';

@@ -72,16 +72,26 @@ final class PaymentResultProcessor {
             return;
         }
 
-        // Updates transactions information in payment details.
-        $this->updateTransactionDetails($details, $answer);
-
         // Get the main transaction from the answer.
         $transaction = $this->getTransaction($answer);
 
         $transactionData = $this->getTransactionData($answer, $transaction);
 
+        $this->handleAuthorisedDebitModification($payment, $transactionData, $details);
+
+        // Updates transactions information in payment details.
+        $this->updateTransactionDetails($details, $answer);
+
         // Determines the payment state and transition based on transaction data.
-        $stateData = $this->nextPaymentState($payment, $transactionData);
+        $stateData = $this->nextPaymentState($payment, $transactionData, $details);
+
+        if (isset($stateData['duplicate'])) {
+            $details['responseCode'] = Response::HTTP_OK;
+            $details['responseMessage'] = LyraApi::getOutputForGateway('payment_ok');
+            $payment->setDetails($details);
+
+            return;
+        }
 
         $this->finalizePaymentDetails($details, $stateData);
         $payment->setDetails($details);
@@ -136,13 +146,20 @@ final class PaymentResultProcessor {
      *
      * @param array $answer The payment gateway answer
      * @param array $transaction The main transaction
-     * @return array Transaction data with keys: urlCheckSrc, amount, operationType, detailedStatus, orderCycle
+     * @return array Transaction data including amount, currency, UUID, operation type, and status
      */
     private function getTransactionData(array $answer, array $transaction): array
     {
+        $transactionDetails = $this->restHelper->getProperty($transaction, 'transactionDetails');
+        $cardDetails = is_array($transactionDetails) ? $this->restHelper->getProperty($transactionDetails, 'cardDetails') : null;
+        $effectiveBrand = is_array($cardDetails) ? $this->restHelper->getProperty($cardDetails, 'effectiveBrand') : null;
+
         return [
+            'effectiveBrand' => strtoupper((string) $effectiveBrand),
             'urlCheckSrc' => $this->restHelper->getProperty($answer, 'kr-src'),
             'amount' => $this->restHelper->getProperty($transaction, 'amount'),
+            'currency' => $this->restHelper->getProperty($transaction, 'currency'),
+            'uuid' => $this->restHelper->getProperty($transaction, 'uuid'),
             'operationType' => $this->restHelper->getProperty($transaction, 'operationType'),
             'detailedStatus' => $this->restHelper->getProperty($transaction, 'detailedStatus'),
             'orderCycle' => $this->restHelper->getProperty($answer, 'orderCycle'),
@@ -150,22 +167,59 @@ final class PaymentResultProcessor {
     }
 
     /**
+     * Updates the amount of an existing uncaptured debit transaction.
+     */
+    private function handleAuthorisedDebitModification(PaymentInterface $payment, array $transactionData, array $details): void
+    {
+        if ($transactionData['operationType'] !== 'DEBIT' || $transactionData['detailedStatus'] !== 'AUTHORISED') {
+            return;
+        }
+
+        $amount = $transactionData['amount'];
+        $validAmount = (is_int($amount) || (is_string($amount) && ctype_digit($amount)))
+            ? filter_var($amount, FILTER_VALIDATE_INT) : false;
+        if ($validAmount === false || $validAmount <= 0 || $transactionData['currency'] !== $payment->getCurrencyCode()) {
+            throw new InvalidTransactionException('Amount/currency mismatch');
+        }
+
+        $uuid = $transactionData['uuid'];
+        $previous = is_string($uuid) && $uuid !== '' ? ($details['transactions'][$uuid] ?? null) : null;
+        if (is_array($previous) && ($previous['lyra_trans_status'] ?? null) === 'CAPTURED') {
+            throw new InvalidTransactionException('Cannot modify a captured transaction');
+        }
+
+        $paymentAmount = $payment->getAmount();
+        if ($validAmount === $paymentAmount) {
+            return;
+        }
+
+        if ($validAmount > $paymentAmount || ! is_array($previous)
+            || ($previous['lyra_operation_type'] ?? null) !== 'DEBIT'
+            || ($previous['lyra_trans_status'] ?? null) !== 'AUTHORISED') {
+            throw new InvalidTransactionException('Amount/currency mismatch');
+        }
+
+        $payment->setAmount($validAmount);
+    }
+
+    /**
      * Determines the payment state and transition based on transaction data.
      *
      * @param PaymentInterface $payment The payment being processed
      * @param array $transactionData Transaction data
-     * @return array State data with keys: transition, state, message
+     * @param array &$details Payment details, including processed credit transactions
+     * @return array State data or a duplicate credit indicator
      */
-    private function nextPaymentState(PaymentInterface $payment, array $transactionData): array
+    private function nextPaymentState(PaymentInterface $payment, array $transactionData, array &$details): array
     {
         $detailedStatus = $transactionData['detailedStatus'];
 
-        if (LyraApi::isPendingPayment($detailedStatus)) {
+        if (LyraApi::isPendingPayment($detailedStatus) || $this->isWeroAuthorisedPayment($transactionData)) {
             return $this->handlePendingPayment($payment, $transactionData);
         }
 
         if (LyraApi::isAcceptedPayment($detailedStatus)) {
-            return $this->handleAcceptedPayment($payment, $transactionData);
+            return $this->handleAcceptedPayment($payment, $transactionData, $details);
         }
 
         $isOrderCycleClosed = $transactionData['orderCycle'] === 'CLOSED';
@@ -180,6 +234,21 @@ final class PaymentResultProcessor {
             'state' => PaymentInterface::STATE_NEW,
             'message' => '',
         ];
+    }
+
+    /**
+     * Checks if the transaction is an authorised WERO payment.
+     *
+     * WERO lifecycle: AUTHORISED (end of payment) => CAPTURE_PENDING => CAPTURED or SUSPENDED (batch IPNs).
+     * The AUTHORISED status is not final for WERO, so it must be handled as a pending payment.
+     *
+     * @param array $transactionData Transaction data
+     * @return bool True if the payment is an authorised WERO payment
+     */
+    private function isWeroAuthorisedPayment(array $transactionData): bool
+    {
+        return $transactionData['detailedStatus'] === 'AUTHORISED'
+            && $transactionData['effectiveBrand'] === LyraTools::WERO_BRAND;
     }
 
     /**
@@ -210,32 +279,25 @@ final class PaymentResultProcessor {
      *
      * @param PaymentInterface $payment The payment being processed
      * @param array $transactionData Transaction data
-     * @return array State data for accepted payment
+     * @param array &$details Payment details, including processed credit transactions
+     * @return array State data or a duplicate credit indicator
      */
-    private function handleAcceptedPayment(PaymentInterface $payment, array $transactionData): array
+    private function handleAcceptedPayment(PaymentInterface $payment, array $transactionData, array &$details): array
     {
-        $operationType = $transactionData['operationType'];
         $amount = $transactionData['amount'];
         $urlCheckSrc = $transactionData['urlCheckSrc'];
         $paymentAmount = $payment->getAmount();
 
-        // Total refund.
-        if ($operationType === 'CREDIT' && $paymentAmount === $amount) {
-            $payment->setAmount($payment->getOrder()->getTotal());
-
-            return [
-                'transition' => PaymentTransitions::TRANSITION_REFUND,
-                'state' => PaymentInterface::STATE_REFUNDED,
-                'message' => 'payment_ok',
-            ];
+        if ($transactionData['currency'] !== $payment->getCurrencyCode()) {
+            throw new InvalidTransactionException('Amount/currency mismatch');
         }
 
-        // Partial refund.
-        if ($operationType === 'CREDIT' && $paymentAmount > $amount) {
-            $newAmount = $paymentAmount - $amount;
-            $payment->setAmount($newAmount);
+        if ($transactionData['operationType'] === 'CREDIT') {
+            return $this->handleAcceptedCredit($payment, $transactionData, $details);
+        }
 
-            $this->applyOrderTransition($payment->getOrder(), OrderPaymentTransitions::TRANSITION_PARTIALLY_REFUND);
+        if ((int) $amount !== $paymentAmount) {
+            throw new InvalidTransactionException('Amount/currency mismatch');
         }
 
         // Update transaction amount from merchant back office.
@@ -251,6 +313,67 @@ final class PaymentResultProcessor {
         }
 
         // Standard accepted payment.
+        return [
+            'transition' => PaymentTransitions::TRANSITION_COMPLETE,
+            'state' => PaymentInterface::STATE_COMPLETED,
+            'message' => 'payment_ok',
+        ];
+    }
+
+    /**
+     * Handles accepted full and partial refunds.
+     *
+     * @param PaymentInterface $payment The payment being refunded
+     * @param array $transactionData Transaction data
+     * @param array &$details Payment details, including processed credit transactions
+     * @return array State data or a duplicate credit indicator
+     */
+    private function handleAcceptedCredit(PaymentInterface $payment, array $transactionData, array &$details): array
+    {
+        $amount = $transactionData['amount'];
+        $uuid = $transactionData['uuid'];
+        $validAmount = (is_int($amount) || (is_string($amount) && ctype_digit($amount)))
+            ? filter_var($amount, FILTER_VALIDATE_INT) : false;
+        if (! is_string($uuid) || trim($uuid) === '' || $validAmount === false || $validAmount <= 0) {
+            throw new InvalidTransactionException('Invalid credit transaction');
+        }
+
+        $processedCredits = $details['lyra_processed_credits'] ?? [];
+        if (! is_array($processedCredits)) {
+            throw new InvalidTransactionException('Invalid processed credit transactions');
+        }
+
+        $credit = ['amount' => $validAmount, 'currency' => $transactionData['currency']];
+        if (isset($processedCredits[$uuid])) {
+            if ($processedCredits[$uuid] !== $credit) {
+                throw new InvalidTransactionException('Credit transaction mismatch');
+            }
+
+            $this->logger->info("Credit transaction $uuid has already been processed.");
+
+            return ['duplicate' => true];
+        }
+
+        $paymentAmount = $payment->getAmount();
+        if ($validAmount > $paymentAmount) {
+            throw new InvalidTransactionException('Amount/currency mismatch');
+        }
+
+        $details['lyra_processed_credits'][$uuid] = $credit;
+
+        if ($paymentAmount === $validAmount) {
+            $payment->setAmount($payment->getOrder()->getTotal());
+
+            return [
+                'transition' => PaymentTransitions::TRANSITION_REFUND,
+                'state' => PaymentInterface::STATE_REFUNDED,
+                'message' => 'payment_ok',
+            ];
+        }
+
+        $payment->setAmount($paymentAmount - $validAmount);
+        $this->applyOrderTransition($payment->getOrder(), OrderPaymentTransitions::TRANSITION_PARTIALLY_REFUND);
+
         return [
             'transition' => PaymentTransitions::TRANSITION_COMPLETE,
             'state' => PaymentInterface::STATE_COMPLETED,
@@ -335,7 +458,7 @@ final class PaymentResultProcessor {
     {
         if ($this->stateMachine->can($order, OrderPaymentTransitions::GRAPH, $transition)) {
             $this->stateMachine->apply($order, OrderPaymentTransitions::GRAPH, $transition);
-            $this->logger->info("Payment order state updated successfully for order #{$order->getNumber()}. New state is {$order->getState()}.");
+            $this->logger->info("Payment order state updated successfully for order #{$order->getNumber()}. New order state is {$order->getState()}. Order payment state is {$order->getPaymentState()}.");
         }
     }
 }

@@ -12,10 +12,14 @@ declare(strict_types=1);
 
 namespace Lyranetwork\Lyra\Controller;
 
-use Lyranetwork\Lyra\Form\Type\SyliusGatewayConfigurationType;
-use Lyranetwork\Lyra\Service\ConfigService;
+use Sylius\Component\Channel\Repository\ChannelRepositoryInterface;
+use Sylius\Component\Core\Model\ChannelInterface;
 use Symfony\Component\HttpFoundation\Request;
 use Symfony\Component\HttpFoundation\Response;
+use Symfony\Component\HttpKernel\Exception\AccessDeniedHttpException;
+use Symfony\Component\Security\Core\Authorization\AuthorizationCheckerInterface;
+use Symfony\Component\Security\Csrf\CsrfToken;
+use Symfony\Component\Security\Csrf\CsrfTokenManagerInterface;
 
 use Lyranetwork\Lyra\Sdk\Form\Api as LyraApi;
 use Lyranetwork\Lyra\Sdk\Rest\Api as LyraRest;
@@ -25,13 +29,21 @@ use Psr\Log\LoggerInterface;
 
 final class RestConfigurationController
 {
+    public const WIDGET_TOKEN_CSRF_ID = 'lyra_rest_configuration_widget_token';
+
+    public const CSRF_HEADER = 'X-CSRF-Token';
+
     /**
-     * @param ConfigService $configService Service for accessing gateway configuration
      * @param LoggerInterface $logger Logger for tracking status check operations
+     * @param AuthorizationCheckerInterface $authorizationChecker Checker for admin access
+     * @param CsrfTokenManagerInterface $csrfTokenManager Manager for validating CSRF tokens
+     * @param ChannelRepositoryInterface $channelRepository Repository for accessing shop channels
      */
     public function __construct(
-        private ConfigService $configService,
-        private LoggerInterface $logger
+        private LoggerInterface $logger,
+        private AuthorizationCheckerInterface $authorizationChecker,
+        private CsrfTokenManagerInterface $csrfTokenManager,
+        private ChannelRepositoryInterface $channelRepository
     ) {
     }
 
@@ -43,6 +55,15 @@ final class RestConfigurationController
      */
     public function getWidgetToken(Request $request) : Response
     {
+        if (! $this->authorizationChecker->isGranted('ROLE_ADMINISTRATION_ACCESS')) {
+            throw new AccessDeniedHttpException();
+        }
+
+        $csrfToken = new CsrfToken(self::WIDGET_TOKEN_CSRF_ID, (string) $request->headers->get(self::CSRF_HEADER));
+        if (! $this->csrfTokenManager->isTokenValid($csrfToken)) {
+            throw new AccessDeniedHttpException('Invalid CSRF token.');
+        }
+
         $formConfiguration = $request->request->all();
 
         if (empty($formConfiguration)) {
@@ -56,11 +77,19 @@ final class RestConfigurationController
         $key = $formConfiguration['privateKey'];
 
         $whiteLabel = $formConfiguration['payzenWhiteLabel'] ?? null;
-        $restUrl = LyraApi::getWhiteLabelUrl($whiteLabel, 'restUrl') ?? LyraTools::$REST_URL;
+        $restUrl = LyraApi::getWhiteLabelUrl($whiteLabel, 'restUrl') ?? LyraTools::getDefault('REST_URL');
+
+        $currency = $this->resolveWidgetCurrency($formConfiguration['wsData']['currency'] ?? null, $whiteLabel);
+        if (empty($currency)) {
+            $msg = 'No currency could be found for widget token generation.';
+            $this->logger->error($msg);
+
+            return new Response($msg, Response::HTTP_BAD_REQUEST);
+        }
 
         $params = array(
             "amount" => $formConfiguration['wsData']['amount'],
-            "currency" => $formConfiguration['wsData']['currency'],
+            "currency" => $currency,
             "orderId" => "myOrderId-999999",
             "formAction" => $formConfiguration['wsData']['formAction'],
             "customer" => array(
@@ -91,76 +120,31 @@ final class RestConfigurationController
     }
 
     /**
-     * Get the default configuration for the REST API widget.
+     * Resolve the currency used to create the widget form token.
      *
-     * @param Request $request The request object containing the instance code.
-     * @return Response The response containing the default configuration in JSON format.
+     * If a single channel is enabled in the shop, the base currency of this channel is used.
+     * Otherwise, the currency sent by the widget is used.
+     *
+     * @param string|null $widgetCurrency The currency sent by the widget
+     * @param string|null $whiteLabel The white label identifier
+     * @return string|null The ISO 4217 alpha-3 currency code
      */
-    public function getDefaultConfiguration(Request $request) : Response
+    private function resolveWidgetCurrency(?string $widgetCurrency, ?string $whiteLabel = null): ?string
     {
-        $instanceCode = $request->query->get("instanceCode");
-        $shopId = $this->getRestFieldValue('site_id', $instanceCode);
+        $enabledChannels = $this->channelRepository->findBy(['enabled' => true]);
 
-        if (empty($shopId)) {
-            $this->logger->info("No default configuration was found in database.");
+        if (count($enabledChannels) === 1
+            && $enabledChannels[0] instanceof ChannelInterface
+            && ($baseCurrency = $enabledChannels[0]->getBaseCurrency()) !== null) {
+            // The default "EU" white label has no specific currency list.
+            $currency = LyraApi::findCurrencyByAlphaCode(
+                $baseCurrency->getCode(),
+                ($whiteLabel !== 'EU') ? (string) $whiteLabel : ''
+            );
 
-            return new Response("", Response::HTTP_OK);
+            return $currency ? $currency->getAlpha3() : null;
         }
 
-        $defaultConfiguration = array(
-            "activeModel" => "",
-            "shopMode" => strtolower($this->getRestFieldValue('context_mode', $instanceCode)),
-            "models" => []
-        );
-
-        $defaultConfiguration["models"][] = [
-            "id" => "default",
-            "label" => "default",
-            "shopConfig" => [
-                "shopId" => $shopId,
-                "keys" => [
-                    "test" => [
-                        "publicKey" => $this->getRestFieldValue('public_test_key', $instanceCode),
-                        "privateKey" => $this->getRestFieldValue('private_test_key', $instanceCode),
-                        "shaKey" => $this->getRestFieldValue('hmac_test_key', $instanceCode),
-                    ],
-                    "production" => [
-                        "publicKey" => $this->getRestFieldValue('public_prod_key', $instanceCode),
-                        "privateKey" => $this->getRestFieldValue('private_prod_key', $instanceCode),
-                        "shaKey" => $this->getRestFieldValue('hmac_prod_key', $instanceCode),
-                    ]
-                ],
-                "wsData" => [
-                    "formAction" => $this->getAdvancedFieldValue('oneclick_payment', $instanceCode) ? 'CUSTOMER_WALLET' : 'PAYMENT',
-                    "transactionOptions" => [
-                        "cardOptions" => [
-                            "retry" => $this->getAdvancedFieldValue('rest_attempts', $instanceCode),
-                        ]
-                    ]
-                ]
-            ],
-            "formConfig" => [
-                "smartForm" => [
-                    "displayOptions" => [
-                        "cardHeader" => $this->getAdvancedFieldValue('payment_data_entry_mode', $instanceCode) === 'MODE_EMBEDDED_EXT_WITH_LOGOS',
-                        "cardsIntegrated" => false
-                    ]
-                ]
-            ]
-        ];
-
-        $result = json_encode($defaultConfiguration);
-
-        return new Response($result, Response::HTTP_OK);
-    }
-
-    private function getRestFieldValue(string $key, string $instanceCode)
-    {
-        return $this->configService->get(SyliusGatewayConfigurationType::$REST_FIELDS . $key, $instanceCode);
-    }
-
-    private function getAdvancedFieldValue(string $key, string $instanceCode)
-    {
-        return $this->configService->get(SyliusGatewayConfigurationType::$ADVANCED_FIELDS . $key, $instanceCode);
+        return $widgetCurrency;
     }
 }

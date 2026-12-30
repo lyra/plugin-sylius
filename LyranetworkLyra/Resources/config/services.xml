@@ -34,9 +34,12 @@
             <argument type="service" id="Lyranetwork\Lyra\Repository\PaymentMethodRepositoryInterface" />
             <argument type="service" id="router" />
             <argument type="service" id="request_stack" />
+            <argument type="service" id="Lyranetwork\Lyra\Service\WidgetConfigurationBuilder" />
             <tag name="sylius.gateway_configuration_type" type="lyra_sylius_payment" label="sylius_lyra_plugin.ui.lyra_payment_method_title" />
             <tag name="form.type" />
         </service>
+
+        <service id="Lyranetwork\Lyra\Service\WidgetConfigurationBuilder" />
 
         <service id="Lyranetwork\Lyra\ContextProvider\ConfigurationContextProvider" class="Lyranetwork\Lyra\ContextProvider\ConfigurationContextProvider">
             <tag name="sylius.ui.template_event.context_provider" />
@@ -105,8 +108,10 @@
         </service>
 
         <service id="Lyranetwork\Lyra\Controller\RestConfigurationController" public="true">
-            <argument type="service" id="Lyranetwork\Lyra\Service\ConfigService" />
             <argument type="service" id="monolog.logger.lyra" />
+            <argument type="service" id="security.authorization_checker" />
+            <argument type="service" id="security.csrf.token_manager" />
+            <argument type="service" id="sylius.repository.channel" />
             <tag name="controller.service_arguments" />
         </service>
 
