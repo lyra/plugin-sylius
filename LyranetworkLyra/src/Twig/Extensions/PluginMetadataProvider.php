@@ -12,6 +12,7 @@ declare(strict_types=1);
 
 namespace Lyranetwork\Lyra\Twig\Extensions;
 
+use Lyranetwork\Lyra\Controller\RestConfigurationController;
 use Lyranetwork\Lyra\Sdk\Tools as LyraTools;
 use Lyranetwork\Lyra\Sdk\Form\Api as LyraApi;
 
@@ -92,7 +93,8 @@ final class PluginMetadataProvider extends AbstractExtension
             'epsilonUrl' => LyraTools::getEpsilonUrl(),
             'whitelabelAll' => LyraTools::$pluginFeatures['whitelabelall'],
             'widgetTokenUrl' => $this->router->generate('lyra_rest_configuration_widget_token', [], UrlGenerator::ABSOLUTE_URL),
-            'defaultFormConfig' => $this->router->generate('lyra_rest_configuration_default_form_configuration', [], UrlGenerator::ABSOLUTE_URL)
+            'widgetTokenCsrfId' => RestConfigurationController::WIDGET_TOKEN_CSRF_ID,
+            'csrfHeader' => RestConfigurationController::CSRF_HEADER
         ];
     }
 }
