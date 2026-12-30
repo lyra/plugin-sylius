@@ -12,6 +12,7 @@ declare(strict_types=1);
 
 namespace Lyranetwork\Payzen\Twig\Extensions;
 
+use Lyranetwork\Payzen\Controller\RestConfigurationController;
 use Lyranetwork\Payzen\Sdk\Tools as PayzenTools;
 use Lyranetwork\Payzen\Sdk\Form\Api as PayzenApi;
 
@@ -92,7 +93,8 @@ final class PluginMetadataProvider extends AbstractExtension
             'epsilonUrl' => PayzenTools::getEpsilonUrl(),
             'whitelabelAll' => PayzenTools::$pluginFeatures['whitelabelall'],
             'widgetTokenUrl' => $this->router->generate('payzen_rest_configuration_widget_token', [], UrlGenerator::ABSOLUTE_URL),
-            'defaultFormConfig' => $this->router->generate('payzen_rest_configuration_default_form_configuration', [], UrlGenerator::ABSOLUTE_URL)
+            'widgetTokenCsrfId' => RestConfigurationController::WIDGET_TOKEN_CSRF_ID,
+            'csrfHeader' => RestConfigurationController::CSRF_HEADER
         ];
     }
 }
