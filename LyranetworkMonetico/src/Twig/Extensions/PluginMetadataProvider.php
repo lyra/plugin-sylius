@@ -12,6 +12,7 @@ declare(strict_types=1);
 
 namespace Lyranetwork\Monetico\Twig\Extensions;
 
+use Lyranetwork\Monetico\Controller\RestConfigurationController;
 use Lyranetwork\Monetico\Sdk\Tools as MoneticoTools;
 use Lyranetwork\Monetico\Sdk\Form\Api as MoneticoApi;
 
@@ -92,7 +93,8 @@ final class PluginMetadataProvider extends AbstractExtension
             'epsilonUrl' => MoneticoTools::getEpsilonUrl(),
             'whitelabelAll' => MoneticoTools::$pluginFeatures['whitelabelall'],
             'widgetTokenUrl' => $this->router->generate('monetico_rest_configuration_widget_token', [], UrlGenerator::ABSOLUTE_URL),
-            'defaultFormConfig' => $this->router->generate('monetico_rest_configuration_default_form_configuration', [], UrlGenerator::ABSOLUTE_URL)
+            'widgetTokenCsrfId' => RestConfigurationController::WIDGET_TOKEN_CSRF_ID,
+            'csrfHeader' => RestConfigurationController::CSRF_HEADER
         ];
     }
 }

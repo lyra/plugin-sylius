@@ -20,6 +20,7 @@ use Sylius\Abstraction\StateMachine\StateMachineInterface;
 use Sylius\Component\Payment\PaymentRequestTransitions;
 
 use Symfony\Component\HttpFoundation\Request;
+use Symfony\Component\HttpKernel\Exception\AccessDeniedHttpException;
 
 use Lyranetwork\Monetico\Sdk\RestHelper;
 
@@ -54,9 +55,23 @@ final class MoneticoNotifyPaymentProvider implements NotifyPaymentProviderInterf
      *
      * @return PaymentInterface The payment entity with updated details from the gateway response
      *
-     * @throws \RuntimeException If the response is invalid or the payment request is not found (via die())
      */
     public function getPayment(Request $request, PaymentMethodInterface $paymentMethod): PaymentInterface
+    {
+        try {
+            return $this->processPayment($request, $paymentMethod);
+        } catch (\Throwable $exception) {
+            $this->logger->error('IPN processing failed.', [
+                'payment_method' => $paymentMethod->getCode(),
+                'exception' => $exception,
+            ]);
+
+            http_response_code($exception instanceof AccessDeniedHttpException ? 403 : 503);
+            die('KO-IPN processing failed.' . "\n");
+        }
+    }
+
+    private function processPayment(Request $request, PaymentMethodInterface $paymentMethod): PaymentInterface
     {
         // Validate REST response format and signature.
         if (! $this->restHelper->checkRestResponseValidity($request)) {
@@ -89,12 +104,11 @@ final class MoneticoNotifyPaymentProvider implements NotifyPaymentProviderInterf
         }
 
         // Verify signature with private key.
-        $instanceCode = $transaction['metadata']['dbMethodCode'];
+        $instanceCode = $paymentMethod->getCode();
         $key = $this->restHelper->getPrivateKey($instanceCode);
-        if (! $this->restHelper->checkResponseHash($request, $key)) {
-            $this->logger->error("Tried to access IPN endpoint without valid signature.");
 
-            die('<span style="display:none">An error occurred while computing the signature.' . "\n" . '</span>');
+        if (! $this->restHelper->checkResponseHash($request, $key)) {
+            throw new AccessDeniedHttpException('Invalid signature');
         }
 
         // Add source to answer.
@@ -107,6 +121,11 @@ final class MoneticoNotifyPaymentProvider implements NotifyPaymentProviderInterf
             $this->logger->error("No payment request found for hash: {$hash}");
 
             die('<span style="display:none">KO-No payment request found.' . "\n" . '</span>');
+        }
+
+        if ($paymentRequest->getMethod()->getCode() !== $instanceCode
+            || ($transaction['metadata']['dbMethodCode'] ?? null) !== $instanceCode) {
+            throw new AccessDeniedHttpException('Payment method mismatch');
         }
 
         if ($this->stateMachine->can($paymentRequest, PaymentRequestTransitions::GRAPH, PaymentRequestTransitions::TRANSITION_COMPLETE)) {
