@@ -12,6 +12,7 @@ declare(strict_types=1);
 
 namespace Lyranetwork\Sogecommerce\Twig\Extensions;
 
+use Lyranetwork\Sogecommerce\Controller\RestConfigurationController;
 use Lyranetwork\Sogecommerce\Sdk\Tools as SogecommerceTools;
 use Lyranetwork\Sogecommerce\Sdk\Form\Api as SogecommerceApi;
 
@@ -92,7 +93,8 @@ final class PluginMetadataProvider extends AbstractExtension
             'epsilonUrl' => SogecommerceTools::getEpsilonUrl(),
             'whitelabelAll' => SogecommerceTools::$pluginFeatures['whitelabelall'],
             'widgetTokenUrl' => $this->router->generate('sogecommerce_rest_configuration_widget_token', [], UrlGenerator::ABSOLUTE_URL),
-            'defaultFormConfig' => $this->router->generate('sogecommerce_rest_configuration_default_form_configuration', [], UrlGenerator::ABSOLUTE_URL)
+            'widgetTokenCsrfId' => RestConfigurationController::WIDGET_TOKEN_CSRF_ID,
+            'csrfHeader' => RestConfigurationController::CSRF_HEADER
         ];
     }
 }

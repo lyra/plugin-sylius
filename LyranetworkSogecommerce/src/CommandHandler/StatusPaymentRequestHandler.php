@@ -24,6 +24,7 @@ use Symfony\Contracts\Translation\TranslatorInterface;
 use Lyranetwork\Sogecommerce\Sdk\Tools as SogecommerceTools;
 use Lyranetwork\Sogecommerce\Sdk\RestHelper;
 use Lyranetwork\Sogecommerce\Command\StatusPaymentRequest;
+use Lyranetwork\Sogecommerce\Processor\InvalidTransactionException;
 use Lyranetwork\Sogecommerce\Processor\PaymentResultProcessor;
 
 use Psr\Log\LoggerInterface;
@@ -76,6 +77,13 @@ final class StatusPaymentRequestHandler
 
         $order = $payment->getOrder();
         $orderId = $order ? $order->getNumber() : 'unknown';
+        $details = $payment->getDetails();
+
+        if (! isset($details['answer']) || $details['answer'] === '') {
+            $this->logger->info("Skipping payment status check for order #$orderId: no gateway response is available yet.");
+
+            return;
+        }
 
         $this->logger->info("Return call process starts for order #$orderId.");
 
@@ -91,8 +99,7 @@ final class StatusPaymentRequestHandler
 
         $testMode = $this->restHelper->getContextMode($instanceCode) !== 'production';
 
-        $details = $payment->getDetails();
-        if (! isset($details['answer']) || ! isset($details['new_status'])
+        if (! isset($details['new_status'])
             || ($details['new_status'] == PaymentInterface::STATE_NEW) || ($payment->getState() != $details['new_status'])) {
             $this->logger->error("Something went wrong, IPN didn't worked properly.");
 
@@ -105,7 +112,24 @@ final class StatusPaymentRequestHandler
             $session->getFlashBag()->add('info', $this->translator->trans('sylius_sogecommerce_plugin.payment.prodfaq', locale: $locale));
         }
 
-        $this->paymentResultProcessor->process($payment);
+        try {
+            $this->paymentResultProcessor->process($payment);
+        } catch (InvalidTransactionException $exception) {
+            $this->logger->error('Payment status processing failed.', [
+                'order' => $orderId,
+                'exception' => $exception,
+            ]);
+
+            if ($this->stateMachine->can($paymentRequest, PaymentRequestTransitions::GRAPH, PaymentRequestTransitions::TRANSITION_FAIL)) {
+                $this->stateMachine->apply($paymentRequest, PaymentRequestTransitions::GRAPH, PaymentRequestTransitions::TRANSITION_FAIL);
+            } else {
+                $this->logger->error("Cannot mark payment request as failed for order #$orderId.");
+            }
+
+            $session->getFlashBag()->add('error', $this->translator->trans('sylius_sogecommerce_plugin.payment.fatal', locale: $locale));
+
+            return;
+        }
 
         $this->logger->info("Return call process ends for order #$orderId.");
 

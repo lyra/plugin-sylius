@@ -19,6 +19,8 @@ use Symfony\Component\Form\Extension\Core\Type\CheckboxType;
 use Symfony\Component\Form\Extension\Core\Type\NumberType;
 use Symfony\Component\Form\Extension\Core\Type\HiddenType;
 use Symfony\Component\Form\FormBuilderInterface;
+use Symfony\Component\Form\FormEvent;
+use Symfony\Component\Form\FormEvents;
 use Symfony\Component\Routing\RouterInterface;
 use Symfony\Component\Routing\Generator\UrlGenerator;
 use Symfony\Component\HttpFoundation\RequestStack;
@@ -26,6 +28,7 @@ use Symfony\Component\Validator\Constraints\Range;
 use Symfony\Component\Validator\Constraints\Regex;
 
 use Lyranetwork\Sogecommerce\Repository\PaymentMethodRepositoryInterface;
+use Lyranetwork\Sogecommerce\Service\WidgetConfigurationBuilder;
 
 /**
  * Form type for configuring Sogecommerce payment gateway settings in Sylius.
@@ -46,11 +49,13 @@ final class SyliusGatewayConfigurationType extends AbstractType
      * @param PaymentMethodRepositoryInterface $paymentMethodRepository Repository for retrieving payment methods
      * @param RouterInterface $router Router for generating notification URLs
      * @param RequestStack $requestStack Request stack for accessing current request data
+     * @param WidgetConfigurationBuilder $widgetConfigurationBuilder Builder for the default widget configuration
      */
     public function __construct(
         private PaymentMethodRepositoryInterface $paymentMethodRepository,
         private RouterInterface $router,
-        private RequestStack $requestStack
+        private RequestStack $requestStack,
+        private WidgetConfigurationBuilder $widgetConfigurationBuilder
     ) {
     }
 
@@ -84,6 +89,25 @@ final class SyliusGatewayConfigurationType extends AbstractType
                 'required' => false,
                 'data' => $restCheckUrl
             ])
+            ->addEventListener(FormEvents::PRE_SET_DATA, function (FormEvent $event): void {
+                $config = $event->getData();
+                if (! is_array($config) || ! empty($config[self::$REST_FIELDS . 'widget'])) {
+                    return;
+                }
+
+                // Prefill the widget with legacy configuration server-side so that keys are never exposed by a public endpoint.
+                $defaultConfiguration = $this->widgetConfigurationBuilder->buildDefaultConfiguration($config);
+                if ($defaultConfiguration !== null) {
+                    $config[self::$REST_FIELDS . 'widget'] = json_encode($defaultConfiguration);
+                    $event->setData($config);
+                }
+            })
+            ->addEventListener(FormEvents::SUBMIT, function (FormEvent $event): void {
+                $config = $event->getData();
+                if (is_array($config)) {
+                    $event->setData($this->widgetConfigurationBuilder->removeLegacyConfiguration($config));
+                }
+            })
         ;
     }
 }

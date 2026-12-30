@@ -93,13 +93,14 @@ final class EmbeddedFormProvider extends AbstractExtension
     public function getEmbeddedFormConfig(string $instanceCode): array
     {
         $activeModel = $this->restHelper->getActiveModel($instanceCode);
-        $theme = $activeModel != null ? $activeModel['inteConfig']['theme']['name'] : SogecommerceTools::getDefault('THEME');
+        // Active model may be missing (e.g. configuration migrated from a previous version and not saved yet).
+        $theme = $activeModel['inteConfig']['theme']['name'] ?? SogecommerceTools::getDefault('THEME');
         $jsClient = $this->restHelper->getStaticUrl($instanceCode);
         $publicKey = $this->restHelper->getPublicKey($instanceCode);
         $language = substr($this->localeContext->getLocaleCode(), 0, 2);
 
         return [
-            'formConfig' => json_encode($activeModel['formConfig']),
+            'formConfig' => json_encode($activeModel['formConfig'] ?? new \stdClass()),
             'theme' => strtolower($theme),
             'jsClient' => $jsClient,
             'publicKey' => $publicKey,
